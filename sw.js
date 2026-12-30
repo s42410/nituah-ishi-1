@@ -12,12 +12,14 @@ async function load(k, fresh) {
   man = JSON.parse(t.slice(3)); await db('readwrite', (s) => s.put(k, 'key')); return 'ok';
 }
 self.addEventListener('message', (e) => e.waitUntil(load(e.data.k, true).catch(() => 'net').then((r) => e.ports[0].postMessage(r))));
+// two reads of the same file at once can make the browser drop one of them. Ask again, past its cache.
+async function get(url, o = {}) { for (let i = 0; ; i++) { try { const r = await fetch(url, i ? { ...o, cache: 'no-store' } : o), d = r.ok ? await r.arrayBuffer() : null; if (d || i > 2) return { ok: r.ok, status: r.status, d }; } catch (e) { if (i > 2) return { ok: false, status: 0 }; } await new Promise((k) => setTimeout(k, 150 * (i + 1))); } }
 async function answer(req, rel) {
   if ((await load().catch(() => 'net')) !== 'ok') return req.mode === 'navigate' ? Response.redirect(BASE) : new Response('', { status: 503 });
   const f = man[rel]; if (!f) return new Response('', { status: 404 }); const n = hex(f.n), url = BASE + 'd/' + f.f, H = { 'Content-Type': f.t, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' }, g = /bytes=(\d+)-(\d*)/.exec(req.headers.get('range') || '');
-  if (!g) { const r = await fetch(url); if (!r.ok) return new Response('', { status: 502 }); return new Response(await dec(n, 0, await r.arrayBuffer()), { headers: { ...H, 'Content-Length': f.s } }); }
+  if (!g) { const r = await get(url); if (!r.ok) return new Response('', { status: 502 }); return new Response(await dec(n, 0, r.d), { headers: { ...H, 'Content-Length': f.s } }); }
   const a = +g[1]; if (a >= f.s) return new Response('', { status: 416, headers: { 'Content-Range': `bytes */${f.s}` } }); const b = Math.min(g[2] ? +g[2] : f.s - 1, f.s - 1, a + CH - 1), a0 = a - (a % 16);
-  const r = await fetch(url, { headers: { Range: `bytes=${a0}-${b}` } }); if (!r.ok) return new Response('', { status: 502 }); let d = await r.arrayBuffer(); if (r.status === 200) d = d.slice(a0, b + 1);
+  const r = await get(url, { headers: { Range: `bytes=${a0}-${b}` } }); if (!r.ok) return new Response('', { status: 502 }); let d = r.d; if (r.status === 200) d = d.slice(a0, b + 1);
   return new Response((await dec(n, a0 / 16, d)).slice(a - a0), { status: 206, headers: { ...H, 'Content-Range': `bytes ${a}-${b}/${f.s}`, 'Content-Length': b - a + 1 } });
 }
 self.addEventListener('fetch', (e) => { const u = new URL(e.request.url); if (u.origin !== location.origin || !u.pathname.startsWith(BASE + 'show/')) return; e.respondWith(answer(e.request, decodeURIComponent(u.pathname.slice(BASE.length + 5)))); });
